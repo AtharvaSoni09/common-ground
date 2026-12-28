@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://common-ground-weld.vercel.app/sitemap.xml
