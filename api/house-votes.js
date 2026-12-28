@@ -9,17 +9,39 @@ function items(value) {
 }
 function cleanText(html) {
   return String(html || '').replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<\/(?:p|div|section|article|h[1-6]|li|tr)>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;|&#160;/gi, ' ').replace(/&amp;/gi, '&').replace(/&quot;/gi, '"')
     .replace(/&#39;|&apos;/gi, "'").replace(/&lt;/gi, '<').replace(/&gt;/gi, '>')
+    .replace(/&mdash;/gi, '—').replace(/&ndash;/gi, '–').replace(/&sect;/gi, '§')
     .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
-    .replace(/\s+/g, ' ').trim();
+    .replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim();
 }
-function shortSummary(html) {
-  const text = cleanText(html);
-  if (!text) return '';
+function textSummary(fullText, title) {
+  const text = cleanText(fullText);
+  const candidates = [];
+  const boilerplate = /^(?:be it enacted|this act may be cited|table of contents|definitions|contents|section 1\.|sec\. 1\.)/i;
   const sentences = text.match(/[^.!?]+[.!?]+(?:\s|$)/g) || [];
-  return (sentences.length ? sentences.slice(0, 3).join(' ') : text.slice(0, 480)).trim();
+  let offset = 0;
+  for (const raw of sentences) {
+    const sentence = raw.trim();
+    const at = text.indexOf(raw, offset);
+    offset = Math.max(offset, at + raw.length);
+    if (sentence.length < 65 || sentence.length > 420 || boilerplate.test(sentence)) continue;
+    if (title && sentence.toLowerCase().includes(title.toLowerCase()) && sentence.length < 150) continue;
+    const actionWords = (sentence.match(/\b(?:shall|must|requires?|establish(?:es)?|authoriz(?:e|es)|prohibit(?:s)?|direct(?:s)?|amend(?:s)?|repeal(?:s)?|provide(?:s)?|create(?:s)?|expand(?:s)?|increase(?:s)?|reduce(?:s)?|permit(?:s)?|ensure(?:s)?|designate(?:s)?|appropriate(?:s)?)\b/gi) || []).length;
+    const distinctWords = new Set(sentence.toLowerCase().match(/[a-z]{5,}/g) || []).size;
+    const lengthScore = sentence.length > 100 && sentence.length < 290 ? 3 : 1;
+    const earlyPenalty = at < text.length * 0.04 ? 2 : 0;
+    candidates.push({ sentence, at, score: actionWords * 3 + Math.min(distinctWords / 8, 3) + lengthScore - earlyPenalty });
+  }
+  const chosen = [];
+  for (const item of [...candidates].sort((a,b) => b.score-a.score)) {
+    if (chosen.every(x => Math.abs(x.at - item.at) > 700)) chosen.push(item);
+    if (chosen.length === 3) break;
+  }
+  return chosen.sort((a,b)=>a.at-b.at).map(x=>x.sentence).join(' ');
 }
 function percent(n, denominator) { return denominator ? Math.round((n / denominator) * 100) : null; }
 function partyBreakdown(memberVotes) {
@@ -109,26 +131,29 @@ export default async function handler(req, res) {
       const prefix = `https://api.congress.gov/v3/bill/${congress}/${type.toLowerCase()}/${number}`;
       const query = `?format=json&api_key=${encodeURIComponent(key)}`;
       try {
-        const [billR, summariesR, textR] = await Promise.all([
-          fetch(`${prefix}${query}`), fetch(`${prefix}/summaries${query}`), fetch(`${prefix}/text${query}`)
+        const [billR, textR] = await Promise.all([
+          fetch(`${prefix}${query}`), fetch(`${prefix}/text${query}`)
         ]);
         let bill = {};
         if (billR.ok) bill = (await billR.json()).bill || {};
         if (bill.title) v.title = bill.title;
-        const summaries = summariesR.ok ? await summariesR.json() : {};
-        const root = summaries.summaries || {};
-        const summaryList = items(root.item || root.summary);
-        const latest = summaryList.sort((a,b) => new Date(b.updateDate || b.actionDate || 0)-new Date(a.updateDate || a.actionDate || 0))[0];
-        const officialTitle = String(bill.title || v.title).replace(/[.!?]+$/, '');
-        const latestAction = bill.latestAction?.text || v.result || 'final passage vote recorded';
-        v.summary = latest ? shortSummary(latest.text) : `A Congressional Research Service summary is not available yet. This measure concerns ${officialTitle}. Congress.gov lists the latest action as ${latestAction}${bill.latestAction?.actionDate ? ` on ${bill.latestAction.actionDate}` : ''}.`;
-        v.summarySource = latest ? 'Congressional Research Service' : 'Record-based note';
         const texts = textR.ok ? await textR.json() : {};
         const versions = items(texts.textVersions?.item || texts.textVersions || texts.textVersion);
         const latestVersion = versions[0];
         const formats = items(latestVersion?.formats?.item || latestVersion?.formats);
-        const preferred = formats.find(f => /formatted text|html/i.test(f.type || f.format || '')) || formats[0];
+        const preferred = formats.find(f => /formatted text/i.test(f.type || f.format || '')) || formats.find(f => /formatted xml/i.test(f.type || f.format || '')) || formats[0];
         v.textUrl = preferred?.url || null;
+        if (v.textUrl) {
+          const fullTextResponse = await fetch(v.textUrl);
+          if (fullTextResponse.ok) v.summary = textSummary(await fullTextResponse.text(), bill.title || v.title);
+        }
+        if (v.summary) v.summarySource = 'Our summary, based on full bill text';
+        else {
+          const officialTitle = String(bill.title || v.title).replace(/[.!?]+$/, '');
+          const latestAction = bill.latestAction?.text || v.result || 'final passage vote recorded';
+          v.summary = `The full-text file could not be summarized automatically. This measure concerns ${officialTitle}. Congress.gov lists the latest action as ${latestAction}${bill.latestAction?.actionDate ? ` on ${bill.latestAction.actionDate}` : ''}.`;
+          v.summarySource = 'Congress.gov metadata note';
+        }
       } catch { v.summary = ''; v.textUrl = null; }
     }));
     return res.status(200).json({ source: 'Congress.gov', congress, session, fetchedAt: new Date().toISOString(), votes });
