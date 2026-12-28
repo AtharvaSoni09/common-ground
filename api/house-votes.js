@@ -1,3 +1,46 @@
+function items(value) {
+  if (Array.isArray(value)) return value;
+  if (!value || typeof value !== 'object') return [];
+  for (const key of ['item','summary','format','textVersion']) {
+    if (Array.isArray(value[key])) return value[key];
+    if (value[key] && typeof value[key] === 'object') return [value[key]];
+  }
+  return Object.values(value).some(v => typeof v !== 'object') ? [value] : [];
+}
+function cleanText(html) {
+  return String(html || '').replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;|&#160;/gi, ' ').replace(/&amp;/gi, '&').replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'").replace(/&lt;/gi, '<').replace(/&gt;/gi, '>')
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+    .replace(/\s+/g, ' ').trim();
+}
+function shortSummary(html) {
+  const text = cleanText(html);
+  if (!text) return '';
+  const sentences = text.match(/[^.!?]+[.!?]+(?:\s|$)/g) || [];
+  return (sentences.length ? sentences.slice(0, 3).join(' ') : text.slice(0, 480)).trim();
+}
+function percent(n, denominator) { return denominator ? Math.round((n / denominator) * 100) : null; }
+function partyBreakdown(memberVotes) {
+  const groups = { D: { yea: 0, nay: 0, present: 0, notVoting: 0 }, R: { yea: 0, nay: 0, present: 0, notVoting: 0 } };
+  for (const m of memberVotes) {
+    const party = String(m.party || '').toUpperCase();
+    const group = party === 'D' || party.startsWith('DEM') ? groups.D : party === 'R' || party.startsWith('REP') ? groups.R : null;
+    if (!group) continue;
+    if (/^(aye|yea|yes)$/.test(m.vote)) group.yea++;
+    else if (/^(nay|no)$/.test(m.vote)) group.nay++;
+    else if (m.vote === 'present') group.present++;
+    else group.notVoting++;
+  }
+  for (const g of Object.values(groups)) {
+    const cast = g.yea + g.nay;
+    g.votingMembers = cast;
+    g.yeaPercent = percent(g.yea, cast);
+    g.nayPercent = percent(g.nay, cast);
+  }
+  return groups;
+}
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 's-maxage=1800, stale-while-revalidate=3600');
   if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed' });
@@ -7,81 +50,84 @@ export default async function handler(req, res) {
   const congress = Math.floor((year - 2025) / 2) + 119;
   const session = year % 2 ? 1 : 2;
   const base = `https://api.congress.gov/v3/house-vote/${congress}/${session}`;
-  const query = new URLSearchParams({ format: 'json', limit: '250', api_key: key });
+  const q = new URLSearchParams({ format: 'json', limit: '250', api_key: key });
   try {
-    const response = await fetch(`${base}?${query}`, { headers: { Accept: 'application/json' } });
+    const response = await fetch(`${base}?${q}`);
     if (!response.ok) return res.status(502).json({ error: `Congress.gov returned ${response.status}.` });
     const data = await response.json();
     let rows = data.houseRollCallVotes || data.houseRollCallVote || [];
     if (!Array.isArray(rows)) rows = rows.houseRollCallVote || rows.item || [];
-    const candidates = rows.slice(0, 40);
-    const detailed = await Promise.all(candidates.map(async (v) => {
+    const detailed = await Promise.all(rows.slice(0, 40).map(async v => {
       const number = v.rollCallNumber || v.voteNumber || v.number;
       if (!number) return null;
       try {
-        const detailUrl = `${base}/${number}?format=json&api_key=${encodeURIComponent(key)}`;
-        const dr = await fetch(detailUrl, { headers: { Accept: 'application/json' } });
-        if (!dr.ok) return null;
-        const dd = await dr.json();
-        return dd.houseRollCallVote || dd.houseVote || dd;
+        const r = await fetch(`${base}/${number}?format=json&api_key=${encodeURIComponent(key)}`);
+        if (!r.ok) return null;
+        const d = await r.json();
+        return d.houseRollCallVote || d.houseVote || d;
       } catch { return null; }
     }));
-    const votes = detailed.map((v) => {
+    const votes = detailed.map(v => {
       if (!v) return null;
       const question = v.voteQuestion || v.question || '';
       const finalPassage = /^On (?:Motion to Suspend the Rules and Pass(?:, as Amended)?|Passage(?: of .*)?)$/i.test(question.trim());
       const number = v.rollCallNumber || v.voteNumber || v.number || null;
-      const legislationType = v.legislationType || '';
-      const legislationNumber = v.legislationNumber || '';
-      return {
-        id: `${congress}-${session}-${number || ''}`,
-        chamber: 'House', congress, session, number, question,
-        date: v.startDate || v.voteDate || null,
-        result: v.result || '',
-        title: legislationType && legislationNumber ? `${legislationType} ${legislationNumber}` : question,
-        bill: legislationType && legislationNumber ? `${legislationType} ${legislationNumber}` : '',
-        source: v.legislationUrl || v.url || 'https://www.congress.gov/house-vote',
-        yeas: Number(v.yeaTotal ?? v.yeas ?? 0),
-        nays: Number(v.nayTotal ?? v.nays ?? 0),
-        notVoting: Number(v.notVotingTotal ?? 0), finalPassage
-      };
+      const type = String(v.legislationType || '').toUpperCase();
+      const billNumber = String(v.legislationNumber || '');
+      return { id: `${congress}-${session}-${number || ''}`, chamber: 'House', congress, session, number, question,
+        date: v.startDate || v.voteDate || null, result: v.result || '', title: type && billNumber ? `${type} ${billNumber}` : question,
+        bill: type && billNumber ? `${type} ${billNumber}` : '', source: v.legislationUrl || v.url || 'https://www.congress.gov/house-vote',
+        yeas: 0, nays: 0, notVoting: 0, finalPassage };
     }).filter(v => v?.finalPassage && v.number).sort((a,b) => new Date(b.date || 0)-new Date(a.date || 0)).slice(0, 12);
+
     await Promise.all(votes.map(async v => {
       try {
-        const type = String(v.bill.split(' ')[0] || '').toLowerCase();
-        const number = v.bill.split(' ')[1];
-        if (type && number) {
-          const billUrl = `https://api.congress.gov/v3/bill/${congress}/${type}/${number}?format=json&api_key=${encodeURIComponent(key)}`;
-          const br = await fetch(billUrl, { headers: { Accept: 'application/json' } });
-          if (br.ok) {
-            const bd = await br.json();
-            const bill = bd.bill || {};
-            v.title = bill.title || v.title;
-            v.summary = bill.latestAction?.text || '';
-          }
-        }
-      } catch { /* Keep the official bill number if metadata lookup fails. */ }
-    }));
-    await Promise.all(votes.map(async v => {
-      try {
-        const memberUrl = `${base}/${v.number}/members?format=json&api_key=${encodeURIComponent(key)}`;
-        const mr = await fetch(memberUrl, { headers: { Accept: 'application/json' } });
-        if (!mr.ok) return;
-        const md = await mr.json();
-        const details = md.houseRollCallVoteMemberVotes || md.houseRollCallVote || {};
-        let members = details.results?.item || details.results || details.members || [];
-        if (!Array.isArray(members)) members = [members];
-        const total = { yea: 0, nay: 0, present: 0, notVoting: 0 };
-        v.memberVotes = members.map(m => {
-          const vote = String(m.voteCast || '').toLowerCase();
-          if (/^(aye|yea)$/.test(vote)) total.yea++;
-          else if (/^(nay|no)$/.test(vote)) total.nay++;
-          else if (vote === 'present') total.present++;
-          else total.notVoting++;
-          return { bioguideId: m.bioguideId || m.bioguideID || m.member?.bioguideId || m.memberBioguideId, vote: vote || String(m.vote || 'not voting').toLowerCase() };
-        });
-        v.yeas = total.yea; v.nays = total.nay; v.notVoting = total.notVoting;
+        const membersUrl = `${base}/${v.number}/members?format=json&api_key=${encodeURIComponent(key)}`;
+        const mr = await fetch(membersUrl);
+        if (mr.ok) {
+          const md = await mr.json();
+          const root = md.houseRollCallVoteMemberVotes || md.houseRollCallVote || {};
+          let members = root.results?.item || root.results || root.members || [];
+          if (!Array.isArray(members)) members = [members];
+          v.memberVotes = members.map(m => ({
+            bioguideId: m.bioguideId || m.bioguideID || m.member?.bioguideId || m.memberBioguideId,
+            vote: String(m.voteCast || m.vote || 'not voting').toLowerCase(),
+            party: m.voteParty || m.party || m.partyCode || ''
+          }));
+          const yea = v.memberVotes.filter(m => /^(aye|yea|yes)$/.test(m.vote)).length;
+          const nay = v.memberVotes.filter(m => /^(nay|no)$/.test(m.vote)).length;
+          v.yeas = yea; v.nays = nay;
+          v.notVoting = v.memberVotes.filter(m => /not voting/.test(m.vote)).length;
+          v.partyBreakdown = partyBreakdown(v.memberVotes);
+        } else v.memberVotes = [];
       } catch { v.memberVotes = []; }
+    }));
+
+    await Promise.all(votes.map(async v => {
+      const [type, number] = v.bill.split(' ');
+      if (!type || !number) return;
+      const prefix = `https://api.congress.gov/v3/bill/${congress}/${type.toLowerCase()}/${number}`;
+      const query = `?format=json&api_key=${encodeURIComponent(key)}`;
+      try {
+        const [billR, summariesR, textR] = await Promise.all([
+          fetch(`${prefix}${query}`), fetch(`${prefix}/summaries${query}`), fetch(`${prefix}/text${query}`)
+        ]);
+        let bill = {};
+        if (billR.ok) bill = (await billR.json()).bill || {};
+        if (bill.title) v.title = bill.title;
+        const summaries = summariesR.ok ? await summariesR.json() : {};
+        const root = summaries.summaries || {};
+        const summaryList = items(root.item || root.summary);
+        const latest = summaryList.sort((a,b) => new Date(b.updateDate || b.actionDate || 0)-new Date(a.updateDate || a.actionDate || 0))[0];
+        v.summary = latest ? shortSummary(latest.text) : `Congress.gov has not published a CRS summary. Official title: ${bill.title || v.title}. Latest action: ${bill.latestAction?.text || v.result || 'final passage vote recorded'}${bill.latestAction?.actionDate ? ` on ${bill.latestAction.actionDate}` : ''}. Read the linked bill text for the measure’s provisions.`;
+        v.summarySource = latest ? 'Congressional Research Service' : 'Congress.gov metadata note';
+        const texts = textR.ok ? await textR.json() : {};
+        const versions = items(texts.textVersions?.item || texts.textVersions || texts.textVersion);
+        const latestVersion = versions[0];
+        const formats = items(latestVersion?.formats?.item || latestVersion?.formats);
+        const preferred = formats.find(f => /formatted text|html/i.test(f.type || f.format || '')) || formats[0];
+        v.textUrl = preferred?.url || null;
+      } catch { v.summary = ''; v.textUrl = null; }
     }));
     return res.status(200).json({ source: 'Congress.gov', congress, session, fetchedAt: new Date().toISOString(), votes });
   } catch {
