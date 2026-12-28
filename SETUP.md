@@ -1,18 +1,22 @@
 # Common Ground
 
-The live site is at [common-ground-weld.vercel.app](https://common-ground-weld.vercel.app), with source in [GitHub](https://github.com/AtharvaSoni09/common-ground).
+Live site: [common-ground-weld.vercel.app](https://common-ground-weld.vercel.app/)  
+Source: [GitHub repository](https://github.com/AtharvaSoni09/common-ground)
 
 ## Implemented
 
-- `/api/house-votes` reads House roll calls and member votes from Congress.gov. It fetches detail records to identify final-passage questions and excludes procedural votes such as adjournment, tabling, recommit, and cloture. Results are cached at Vercel for 30 minutes.
-- `/api/district` maps a street address to a congressional district with the Census Geocoder, then resolves the current House member through Congress.gov. The UI asks for city/state/ZIP first and asks for a street address if a precise district match is needed. Address data is not stored.
-- No account is required. A user's website vote is saved in that browser's local storage.
-- House comparison uses the matched member's recorded vote when Congress.gov provides it.
+- Recent House final passage records, member votes, bill summaries, and full text links come from Congress.gov. The key stays on the server.
+- The CRS summary is shortened to three sentences. If Congress.gov has no CRS summary, the page shows a clearly labeled note based on the official bill title and latest action.
+- Vote comparison stays hidden until a visitor votes on that bill. The representative's name opens a record view limited to bills that visitor has voted on.
+- Democratic and Republican Yes/No percentages use only members who voted Yes or No as the denominator. Present and not voting counts are shown separately.
+- City/state/ZIP starts district lookup; a street address is requested if needed for an exact match and is not stored.
+- Anonymous website votes are stored in that browser only.
+- `sitemap.xml` and `robots.txt` are published at the site root.
 
 ## Still to build
 
-- Senate vote adapter and official upcoming floor schedules.
-- Supabase ballot persistence and aggregate counts. The project schema exists, but website votes are not written to Supabase yet.
+- Senate roll calls and official upcoming floor schedules.
+- Supabase ballot persistence and aggregate counts.
 - Email notifications and a more frequent vote-day refresh cadence.
 
-The Congress.gov API key is kept as an encrypted Vercel environment variable, never sent to the browser. Congress.gov House vote details are documented at [api.congress.gov](https://api.congress.gov/); district lookup uses the [Census Geocoder](https://geocoding.geo.census.gov/geocoder/Geocoding_Services_API.html).
+Sources: [Congress.gov API documentation](https://api.congress.gov/), [bill summaries and text documentation](https://github.com/LibraryOfCongress/api.congress.gov/blob/main/Documentation/BillEndpoint.md), [Census Geocoder documentation](https://geocoding.geo.census.gov/geocoder/Geocoding_Services_API.html).
