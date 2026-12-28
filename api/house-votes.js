@@ -119,8 +119,10 @@ export default async function handler(req, res) {
         const root = summaries.summaries || {};
         const summaryList = items(root.item || root.summary);
         const latest = summaryList.sort((a,b) => new Date(b.updateDate || b.actionDate || 0)-new Date(a.updateDate || a.actionDate || 0))[0];
-        v.summary = latest ? shortSummary(latest.text) : `Congress.gov has not published a CRS summary. Official title: ${bill.title || v.title}. Latest action: ${bill.latestAction?.text || v.result || 'final passage vote recorded'}${bill.latestAction?.actionDate ? ` on ${bill.latestAction.actionDate}` : ''}. Read the linked bill text for the measure’s provisions.`;
-        v.summarySource = latest ? 'Congressional Research Service' : 'Congress.gov metadata note';
+        const officialTitle = String(bill.title || v.title).replace(/[.!?]+$/, '');
+        const latestAction = bill.latestAction?.text || v.result || 'final passage vote recorded';
+        v.summary = latest ? shortSummary(latest.text) : `A Congressional Research Service summary is not available yet. This measure concerns ${officialTitle}. Congress.gov lists the latest action as ${latestAction}${bill.latestAction?.actionDate ? ` on ${bill.latestAction.actionDate}` : ''}.`;
+        v.summarySource = latest ? 'Congressional Research Service' : 'Record-based note';
         const texts = textR.ok ? await textR.json() : {};
         const versions = items(texts.textVersions?.item || texts.textVersions || texts.textVersion);
         const latestVersion = versions[0];
