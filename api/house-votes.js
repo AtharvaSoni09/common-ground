@@ -62,7 +62,7 @@ export default async function handler(req, res) {
           else if (/^(nay|no)$/.test(vote)) total.nay++;
           else if (vote === 'present') total.present++;
           else total.notVoting++;
-          return { bioguideId: m.bioguideId, vote: vote || 'not voting' };
+          return { bioguideId: m.bioguideId || m.bioguideID || m.member?.bioguideId || m.memberBioguideId, vote: vote || String(m.vote || 'not voting').toLowerCase() };
         });
         v.yeas = total.yea; v.nays = total.nay; v.notVoting = total.notVoting;
       } catch { v.memberVotes = []; }
