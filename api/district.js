@@ -14,7 +14,21 @@ export default async function handler(req, res) {
     const districts = match.geographies?.['119th Congressional Districts'] || match.geographies?.['Congressional Districts'] || [];
     const d = districts[0];
     if (!d) return res.status(200).json({ status: 'not_found', message: 'The Census lookup did not return a current congressional district for that address.' });
-    return res.status(200).json({ status: 'matched', state: d.STATE, district: d.CD119 || d.CD || d.BASENAME, name: d.NAME, matchedAddress: match.matchedAddress });
+    const district = d.CD119 || d.CD || d.BASENAME;
+    let member = null;
+    const congress = Math.floor((new Date().getUTCFullYear() - 2025) / 2) + 119;
+    const key = process.env.CONGRESS_API_KEY;
+    if (key) {
+      const memberUrl = new URL(`https://api.congress.gov/v3/member/congress/${congress}/${state.trim().toUpperCase()}/${district}`);
+      memberUrl.searchParams.set('format', 'json'); memberUrl.searchParams.set('currentMember', 'true'); memberUrl.searchParams.set('api_key', key);
+      const memberResponse = await fetch(memberUrl, { headers: { Accept: 'application/json' } });
+      if (memberResponse.ok) {
+        const md = await memberResponse.json();
+        const m = (md.members || [])[0];
+        if (m) member = { bioguideId: m.bioguideId, name: m.name || [m.firstName,m.lastName].filter(Boolean).join(' '), party: m.partyName || m.party };
+      }
+    }
+    return res.status(200).json({ status: 'matched', state: state.trim().toUpperCase(), district, name: d.NAME, member, matchedAddress: match.matchedAddress });
   } catch {
     return res.status(502).json({ error: 'The Census district lookup is temporarily unavailable.' });
   }
