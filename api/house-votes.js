@@ -19,17 +19,17 @@ function cleanText(html) {
     .replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim();
 }
 async function summarizeBillText(fullText, title) {
-  const key = process.env.LLAMA_API_KEY;
+  const key = process.env.GROQ_API_KEY;
   if (!key) return '';
   const text = cleanText(fullText).slice(0, 28000);
   if (text.length < 300) return '';
   try {
-    const response = await fetch('https://api.llama.com/compat/v1/chat/completions', {
+    const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
       method: 'POST',
       signal: AbortSignal.timeout(25000),
       headers: { 'Authorization': `Bearer ${key}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        model: 'Llama-3.3-70B-Instruct',
+        model: 'meta-llama/llama-4-scout-17b-16e-instruct',
         temperature: 0.1,
         max_tokens: 180,
         messages: [
