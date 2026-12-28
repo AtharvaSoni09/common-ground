@@ -48,6 +48,22 @@ export default async function handler(req, res) {
     }).filter(v => v?.finalPassage && v.number).sort((a,b) => new Date(b.date || 0)-new Date(a.date || 0)).slice(0, 12);
     await Promise.all(votes.map(async v => {
       try {
+        const type = String(v.bill.split(' ')[0] || '').toLowerCase();
+        const number = v.bill.split(' ')[1];
+        if (type && number) {
+          const billUrl = `https://api.congress.gov/v3/bill/${congress}/${type}/${number}?format=json&api_key=${encodeURIComponent(key)}`;
+          const br = await fetch(billUrl, { headers: { Accept: 'application/json' } });
+          if (br.ok) {
+            const bd = await br.json();
+            const bill = bd.bill || {};
+            v.title = bill.title || v.title;
+            v.summary = bill.latestAction?.text || '';
+          }
+        }
+      } catch { /* Keep the official bill number if metadata lookup fails. */ }
+    }));
+    await Promise.all(votes.map(async v => {
+      try {
         const memberUrl = `${base}/${v.number}/members?format=json&api_key=${encodeURIComponent(key)}`;
         const mr = await fetch(memberUrl, { headers: { Accept: 'application/json' } });
         if (!mr.ok) return;
